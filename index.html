@@ -1,0 +1,262 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Bus Route Builder Ultra</title>
+
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#000000">
+
+<style>
+body {
+  margin: 0;
+  overflow: hidden;
+  font-family: Arial, sans-serif;
+}
+
+#map {
+  background: white;
+  width: 100vw;
+  height: 100vh;
+  position: relative;
+  cursor: crosshair;
+}
+
+canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+#topBoard {
+  position: absolute;
+  top: 0;
+  width: 100%;
+  height: 70px;
+  background: black;
+  color: #00ff00;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  font-weight: bold;
+  font-family: monospace;
+  letter-spacing: 3px;
+  text-shadow: 0 0 8px #00ff00;
+}
+
+#sideBoard {
+  position: absolute;
+  right: 0;
+  top: 70px;
+  width: 180px;
+  height: 220px;
+  background: black;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#stopBtn {
+  font-size: 22px;
+  padding: 10px;
+  cursor: pointer;
+}
+
+#controls {
+  position: absolute;
+  top: 80px;
+  left: 10px;
+  background: rgba(255,255,255,0.95);
+  padding: 10px;
+  border-radius: 8px;
+  width: 230px;
+}
+</style>
+</head>
+
+<body>
+
+<div id="topBoard">NEXT STOP: -</div>
+
+<div id="sideBoard">
+  <button id="stopBtn">🛑 STOP</button>
+</div>
+
+<div id="controls">
+  <input type="text" id="stopName" placeholder="Stop name"><br><br>
+  <input type="time" id="departureTime"><br><br>
+  <input type="number" id="stopTime" value="3"><br><br>
+  <button id="startRoute">Start Route</button>
+</div>
+
+<div id="map">
+  <canvas id="canvas"></canvas>
+</div>
+
+<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('service-worker.js');
+}
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+let scale = 1;
+let offsetX = 0;
+let offsetY = 0;
+
+let points = [];
+let stopNames = [];
+let busIndex = 0;
+let progress = 0;
+let speed = 0;
+let running = false;
+let stopDuration = 3000;
+let waiting = false;
+
+const topBoard = document.getElementById("topBoard");
+const stopBtn = document.getElementById("stopBtn");
+
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  scale += e.deltaY * -0.001;
+  scale = Math.min(Math.max(.5, scale), 3);
+});
+
+let dragging = false;
+let dragStartX, dragStartY;
+
+canvas.addEventListener("mousedown", (e)=>{
+  dragging = true;
+  dragStartX = e.clientX - offsetX;
+  dragStartY = e.clientY - offsetY;
+});
+
+canvas.addEventListener("mouseup", ()=> dragging=false);
+
+canvas.addEventListener("mousemove", (e)=>{
+  if(dragging){
+    offsetX = e.clientX - dragStartX;
+    offsetY = e.clientY - dragStartY;
+  }
+});
+
+canvas.addEventListener("click", (e)=>{
+  if(running) return;
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left - offsetX) / scale;
+  const y = (e.clientY - rect.top - offsetY) / scale;
+
+  const name = document.getElementById("stopName").value || "STOP " + (points.length+1);
+  points.push({x,y});
+  stopNames.push(name.toUpperCase());
+  document.getElementById("stopName").value = "";
+  draw();
+});
+
+document.getElementById("startRoute").onclick = ()=>{
+  if(points.length<2) return alert("Add at least 2 stops");
+  const depTime = document.getElementById("departureTime").value;
+  if(!depTime) return alert("Set departure time");
+
+  stopDuration = document.getElementById("stopTime").value*1000;
+
+  const now = new Date();
+  const [h,m] = depTime.split(":");
+  const departure = new Date();
+  departure.setHours(h,m,0);
+
+  const delay = departure-now;
+
+  if(delay<=0) startRoute();
+  else{
+    topBoard.innerText="DEPARTURE AT "+depTime;
+    setTimeout(startRoute, delay);
+  }
+};
+
+function startRoute(){
+  running=true;
+  topBoard.innerText="NEXT STOP: "+stopNames[1];
+  animate();
+}
+
+function draw(){
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  ctx.setTransform(scale,0,0,scale,offsetX,offsetY);
+
+  ctx.beginPath();
+  for(let i=0;i<points.length;i++){
+    if(i===0) ctx.moveTo(points[i].x,points[i].y);
+    else ctx.lineTo(points[i].x,points[i].y);
+  }
+  ctx.strokeStyle="black";
+  ctx.lineWidth=2/scale;
+  ctx.stroke();
+
+  points.forEach((p,i)=>{
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,5/scale,0,Math.PI*2);
+    ctx.fillStyle="blue";
+    ctx.fill();
+    ctx.font=12/scale+"px Arial";
+    ctx.fillStyle="black";
+    ctx.fillText(stopNames[i], p.x+8/scale, p.y-8/scale);
+  });
+}
+
+function animate(){
+  if(!running) return;
+
+  draw();
+
+  if(busIndex>=points.length-1) busIndex=0;
+
+  let start=points[busIndex];
+  let end=points[busIndex+1];
+
+  let dx=end.x-start.x;
+  let dy=end.y-start.y;
+
+  if(progress<0.2) speed+=0.002;
+  else if(progress>0.8) speed-=0.002;
+  else speed=0.01;
+
+  speed=Math.max(0.003,Math.min(speed,0.02));
+  progress+=speed;
+
+  let x=start.x+dx*progress;
+  let y=start.y+dy*progress;
+
+  ctx.setTransform(scale,0,0,scale,offsetX,offsetY);
+  ctx.font=24/scale+"px Arial";
+  ctx.fillText("🚌",x-10/scale,y+10/scale);
+
+  if(progress>=1){
+    progress=0;
+    busIndex++;
+    waiting=true;
+    stopBtn.style.display="none";
+
+    setTimeout(()=>{
+      waiting=false;
+      stopBtn.style.display="block";
+      topBoard.innerText="NEXT STOP: "+stopNames[(busIndex+1)%stopNames.length];
+    },stopDuration);
+  }
+
+  if(!waiting) requestAnimationFrame(animate);
+  else setTimeout(()=>requestAnimationFrame(animate),stopDuration);
+}
+</script>
+
+</body>
+</html>
